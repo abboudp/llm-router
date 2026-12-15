@@ -1,4 +1,5 @@
 """Request-ID tagging and structured request logging."""
+import contextvars
 import logging
 import time
 import uuid
@@ -7,11 +8,14 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 logger = logging.getLogger("llm-router.requests")
 
+request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("request_id", default="-")
+
 
 class RequestLogMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         request_id = uuid.uuid4().hex[:12]
         request.state.request_id = request_id
+        request_id_var.set(request_id)
         start = time.monotonic()
         response = await call_next(request)
         duration_ms = (time.monotonic() - start) * 1000
