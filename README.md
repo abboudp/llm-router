@@ -25,9 +25,22 @@ Open http://localhost:8000.
 Other targets:
 
 ```bash
-make bench   # run the k6 load harness
-make e2e     # run the Playwright end-to-end UI tests
+make bench       # run the k6 load harness (single-turn /v1/generate)
+make bench-chat  # run the multi-turn /v1/chat scenario (per-turn latency)
+make e2e         # run the Playwright end-to-end UI tests
 ```
+
+## Configuration
+
+| Env var | Default | Description |
+|---------|---------|-------------|
+| `LLM_SERVICE_URLS` | `http://localhost:9001,...9003` | Comma-separated upstream replicas |
+| `UPSTREAM_OUTLIER_FACTOR` | `3` | Eject a replica whose median latency (last 5 attempts) exceeds this multiple of its healthy peers' (`0` disables) |
+| `UPSTREAM_EJECT_S` | `30` | How long an ejected replica is skipped before being re-tried |
+| `UPSTREAM_HEDGE_AFTER_MS` | `400` | Send a backup request to the fastest untried replica if no answer by then (`0` disables) |
+| `UPSTREAM_MAX_ATTEMPTS` | `3` | Max attempts (hedges + 5xx retries) per request |
+| `UPSTREAM_TIMEOUT_S` | `10` | Per-attempt HTTP timeout (`0` disables) |
+| `CHAT_HISTORY_LIMIT` | `20` | Most recent messages sent upstream as chat context (`0` = full history) |
 
 ## API
 
