@@ -35,10 +35,10 @@ make e2e         # run the Playwright end-to-end UI tests
 | Env var | Default | Description |
 |---------|---------|-------------|
 | `LLM_SERVICE_URLS` | `http://localhost:9001,...9003` | Comma-separated upstream replicas |
-| `UPSTREAM_OUTLIER_FACTOR` | `3` | Eject a replica whose EWMA latency exceeds this multiple of the healthy-peer median (`0` disables) |
+| `UPSTREAM_OUTLIER_FACTOR` | `3` | Eject a replica whose median latency (last 5 attempts) exceeds this multiple of its healthy peers' (`0` disables) |
 | `UPSTREAM_EJECT_S` | `30` | How long an ejected replica is skipped before being re-tried |
-| `UPSTREAM_HEDGE_AFTER_MS` | `400` | Send a backup request to another replica if no answer by then (`0` disables) |
-| `UPSTREAM_MAX_ATTEMPTS` | `2` | Max attempts (hedges + 5xx retries) per request |
+| `UPSTREAM_HEDGE_AFTER_MS` | `400` | Send a backup request to the fastest untried replica if no answer by then (`0` disables) |
+| `UPSTREAM_MAX_ATTEMPTS` | `3` | Max attempts (hedges + 5xx retries) per request |
 | `UPSTREAM_TIMEOUT_S` | `10` | Per-attempt HTTP timeout (`0` disables) |
 | `CHAT_HISTORY_LIMIT` | `20` | Most recent messages sent upstream as chat context (`0` = full history) |
 

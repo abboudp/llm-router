@@ -28,14 +28,14 @@ def test_slow_replica_is_ejected_from_rotation():
     pool = _pool(_transport({"u1": 5, "u2": 5, "u3": 300}, hits), outlier_factor=3, eject_s=60)
 
     async def run():
-        for _ in range(12):
+        for _ in range(15):
             await pool.forward({"prompt": "p"})
         await pool.aclose()
 
     asyncio.run(run())
     # u3 gets sampled until it is judged an outlier, then is skipped
     assert hits[-6:].count("u3") == 0
-    assert hits.count("u3") == 2
+    assert hits.count("u3") == 3
 
 
 def test_ejected_replica_is_readmitted_after_cooldown():
@@ -83,6 +83,24 @@ def test_hedge_returns_fast_backup_when_primary_is_slow():
     assert status == 200 and body == {"completion": "u2"}
     assert hits == ["u1", "u2"]
     assert elapsed < 0.5
+
+
+def test_hedge_goes_to_fastest_known_replica():
+    hits: list[str] = []
+    pool = _pool(_transport({"u1": 5, "u2": 300, "u3": 5}, hits), hedge_after_ms=50, max_attempts=2)
+
+    async def run():
+        for _ in range(9):  # warm up latency stats: u2 is slow
+            await pool.forward({"prompt": "p"})
+        hits.clear()
+        pool._next = 1  # next primary is u2
+        result = await pool.forward({"prompt": "p"})
+        await pool.aclose()
+        return result
+
+    status, _ = asyncio.run(run())
+    assert status == 200
+    assert hits[0] == "u2" and hits[1] in ("u1", "u3")
 
 
 def test_no_hedge_when_primary_is_fast():
