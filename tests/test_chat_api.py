@@ -91,3 +91,18 @@ def test_chat_upstream_error_passthrough_and_no_persist():
     c.__exit__(None, None, None)
     assert resp.status_code == 503
     assert msgs == []  # failed exchanges are not persisted
+
+
+def test_chat_history_sent_upstream_is_capped(monkeypatch):
+    monkeypatch.setenv("CHAT_HISTORY_LIMIT", "2")
+    pool = FakePool()
+    c = chat_client(pool)
+    cid = c.post("/v1/conversations", json={}).json()["id"]
+    for msg in ("one", "two", "three"):
+        c.post("/v1/chat", json={"conversation_id": cid, "message": msg})
+    c.__exit__(None, None, None)
+
+    last_prompt = pool.calls[-1]["prompt"]
+    assert "User: one" not in last_prompt
+    assert "User: two" in last_prompt
+    assert last_prompt.endswith("User: three\nAssistant:")
