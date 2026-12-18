@@ -101,4 +101,25 @@ describe("reducer", () => {
     s = reducer(s, { type: "conversation_create_finished" });
     expect(s.creatingConversation).toBe(false);
   });
+
+  it("conversation_updated moves the conversation to the top of its pinned group", () => {
+    const conv = (id: string, pinned = false) =>
+      ({ id, title: id, created_at: 0, updated_at: 0, pinned });
+    let s = reducer(initialState, {
+      type: "conversations_loaded",
+      conversations: [conv("p1", true), conv("a"), conv("b"), conv("c")],
+    });
+    s = reducer(s, { type: "conversation_updated", id: "c", updatedAt: 9 });
+    expect(s.conversations.map((c) => c.id)).toEqual(["p1", "c", "a", "b"]);
+    expect(s.conversations[1].updated_at).toBe(9);
+    expect(s.conversations[1].title).toBe("c");
+
+    s = reducer(s, { type: "conversation_updated", id: "p1", updatedAt: 10, title: "Renamed" });
+    expect(s.conversations[0]).toMatchObject({ id: "p1", title: "Renamed", updated_at: 10 });
+  });
+
+  it("conversation_updated is a no-op for a conversation not in the list", () => {
+    const s = reducer(initialState, { type: "conversation_updated", id: "missing", updatedAt: 1 });
+    expect(s).toBe(initialState);
+  });
 });

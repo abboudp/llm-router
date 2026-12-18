@@ -1,6 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useReducer, useRef } from "react";
-import { api } from "../api/client";
+import { ApiError, api } from "../api/client";
 import type { Conversation, Message, Usage } from "../api/types";
+
+/** Title the backend gives new conversations; it auto-titles them on their first message. */
+const DEFAULT_TITLE = "New conversation";
 
 export interface AppState {
   conversations: Conversation[];
@@ -30,6 +33,7 @@ export type Action =
   | { type: "send_started"; userText: string }
   | { type: "send_succeeded"; message: Message; usage: Usage | null }
   | { type: "send_failed"; error: string; userText: string }
+  | { type: "conversation_updated"; id: string; updatedAt: number; title?: string }
   | { type: "error_dismissed" }
   | { type: "search_changed"; query: string }
   | { type: "conversation_create_started" }
@@ -85,6 +89,23 @@ export function reducer(state: AppState, action: Action): AppState {
         failedText: action.userText,
         messages: state.messages.slice(0, -1),
       };
+    case "conversation_updated": {
+      // Mirrors the backend's list order (pinned first, then most recently
+      // updated): the touched conversation moves to the top of its group.
+      const target = state.conversations.find((c) => c.id === action.id);
+      if (!target) return state;
+      const updated: Conversation = {
+        ...target,
+        updated_at: action.updatedAt,
+        title: action.title ?? target.title,
+      };
+      const rest = state.conversations.filter((c) => c.id !== action.id);
+      const index = updated.pinned ? 0 : rest.filter((c) => c.pinned).length;
+      return {
+        ...state,
+        conversations: [...rest.slice(0, index), updated, ...rest.slice(index)],
+      };
+    }
     case "error_dismissed":
       return { ...state, error: null };
     case "search_changed":
@@ -101,40 +122,51 @@ export function reducer(state: AppState, action: Action): AppState {
 const AppContext = createContext<ReturnType<typeof buildValue> | null>(null);
 
 /**
- * Several actions (create, rename, delete, send, search) all end with a
+ * Several actions (create, rename, delete, search) end with a
  * conversation-list refresh, and nothing stops two of those from being in
- * flight at once — e.g. renaming one conversation right after creating
- * another. Without a guard, whichever GET happens to resolve last "wins"
- * and overwrites state, even if it was the one that fired first and is now
- * stale. `refreshSeqRef` is a simple sequence number: each refresh grabs
- * the next value, and only applies its result if it is still the most
- * recent refresh in flight by the time its response comes back.
- *
- * `selectSeqRef` guards `select()` the same way: clicking one conversation
- * row and then quickly clicking another fires two `listMessages` requests,
- * and nothing about network timing guarantees they resolve in the order
- * they were sent. Without this guard, a slow response for the *first*
- * click could resolve after the second click's `selected` dispatch and
- * silently replace the newly-selected conversation's messages with the
- * previous one's.
+ * flight at once. Likewise, quickly clicking two conversation rows fires two
+ * `listMessages` requests that may resolve in either order. Each of
+ * `refresh()` and `select()` keeps its in-flight request's AbortController
+ * in a ref and aborts it when a newer call starts, so a stale response is
+ * cancelled rather than allowed to overwrite newer state.
  */
 export function buildValue(
   state: AppState,
   dispatch: React.Dispatch<Action>,
-  refreshSeqRef: { current: number },
-  selectSeqRef: { current: number },
+  refreshAbortRef: { current: AbortController | null },
+  selectAbortRef: { current: AbortController | null },
 ) {
   const refresh = async (query = state.searchQuery) => {
-    const requestId = ++refreshSeqRef.current;
-    const conversations = await api.listConversations(query || undefined);
-    if (requestId !== refreshSeqRef.current) return; // a newer refresh has since started
-    dispatch({ type: "conversations_loaded", conversations });
+    refreshAbortRef.current?.abort();
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
+    try {
+      const conversations = await api.listConversations(query || undefined, {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      dispatch({ type: "conversations_loaded", conversations });
+    } catch (err) {
+      if ((err as Error).name === "AbortError") return;
+      throw err;
+    } finally {
+      if (refreshAbortRef.current === controller) refreshAbortRef.current = null;
+    }
   };
   const select = async (id: string | null) => {
-    const requestId = ++selectSeqRef.current;
-    const messages = id ? await api.listMessages(id) : [];
-    if (requestId !== selectSeqRef.current) return; // a newer select has since started
-    dispatch({ type: "selected", id, messages });
+    selectAbortRef.current?.abort();
+    const controller = new AbortController();
+    selectAbortRef.current = controller;
+    try {
+      const messages = id ? await api.listMessages(id, { signal: controller.signal }) : [];
+      if (controller.signal.aborted) return;
+      dispatch({ type: "selected", id, messages });
+    } catch (err) {
+      if ((err as Error).name === "AbortError") return;
+      throw err;
+    } finally {
+      if (selectAbortRef.current === controller) selectAbortRef.current = null;
+    }
   };
   const actions = {
     refresh,
@@ -163,14 +195,26 @@ export function buildValue(
     },
     send: async (text: string) => {
       if (!state.selectedId || state.pending || !text.trim()) return;
+      const id = state.selectedId;
       dispatch({ type: "send_started", userText: text });
+      let resp;
       try {
-        const resp = await api.sendChat({ conversation_id: state.selectedId, message: text });
-        dispatch({ type: "send_succeeded", message: resp.message, usage: resp.usage });
-        await refresh(); // titles/order may have changed
+        resp = await api.sendChat({ conversation_id: id, message: text });
       } catch (err) {
-        dispatch({ type: "send_failed", error: (err as Error).message, userText: text });
+        const error =
+          err instanceof ApiError ? err.message : `Network error: ${(err as Error).message}`;
+        dispatch({ type: "send_failed", error, userText: text });
+        return;
       }
+      dispatch({ type: "send_succeeded", message: resp.message, usage: resp.usage });
+      // The backend bumps `updated_at` on every message, so the conversation
+      // moves to the top locally without a list refetch.
+      dispatch({ type: "conversation_updated", id, updatedAt: resp.message.created_at });
+      // The chat response doesn't carry the title, and the backend only
+      // auto-titles a conversation that still has the default title (its
+      // first message) — refetch the list only then.
+      const title = state.conversations.find((c) => c.id === id)?.title;
+      if (!title || title === DEFAULT_TITLE) await refresh();
     },
     retryLast: async () => {
       // Re-sends the text stashed by the last failed send. Routing this
@@ -196,9 +240,9 @@ export function buildValue(
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [state, dispatch] = useReducer(reducer, initialState);
-  const refreshSeqRef = useRef(0);
-  const selectSeqRef = useRef(0);
-  const value = buildValue(state, dispatch, refreshSeqRef, selectSeqRef);
+  const refreshAbortRef = useRef<AbortController | null>(null);
+  const selectAbortRef = useRef<AbortController | null>(null);
+  const value = buildValue(state, dispatch, refreshAbortRef, selectAbortRef);
   const refreshOnce = useCallback(value.actions.refresh, []);
   useEffect(() => {
     void refreshOnce();
